@@ -1,0 +1,10 @@
+# Leave a list of pins pulled up (1), pulled down (2) or released (0); the other candidates are released.
+array set base {A 0x40020000 B 0x40020400 C 0x40020800 D 0x40020C00}
+proc pull {p n v} { global base; set a [expr {$base($p)+12}]; set r [read_memory $a 32 1]; mww $a [expr {($r & ~(3<<(2*$n))) | ($v<<(2*$n))}] }
+proc hold {lst v} {
+    halt
+    mww 0x40023830 [expr {[read_memory 0x40023830 32 1] | 0x0F}]
+    foreach pin {A0 A1 A2 A3 A5 A8 A9 A10 A12 A15 B0 B1 B2 B3 B4 B5 B6 B7 B8 B9 B10 B11 B12 B13 B14 B15 C6 C7 C8 C9 C11 C12 C13 D2} { pull [string index $pin 0] [string range $pin 1 end] 0 }
+    foreach pin $lst { pull [string index $pin 0] [string range $pin 1 end] $v }
+    echo "HOLD $v: $lst"
+}
