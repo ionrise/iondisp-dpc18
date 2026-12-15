@@ -27,7 +27,12 @@ static void read_keys(uint8_t now[BTN_COUNT]) {
     if (!phase) { lo = ~GPIO3->PSR; GPIO3->DR_SET = 1u << 17; }   /* 1 = line low, GPIO3_17 low for 10 ms */
     else        { hi = ~GPIO3->PSR; GPIO3->DR_CLR = 1u << 17; }   /* GPIO3_17 high for 10 ms: ground keys only */
     phase ^= 1u;
-    now[BTN_POWER] = (hi >> 14) & 1u;
+    /* POWER counts only after its line has been high once since start-up: on BESST's supply the line stays low
+     * (it read as a long press, and the display switched itself off), and on battery it is still held from
+     * switching on */
+    static uint8_t power_armed;
+    if (!((hi >> 14) & 1u) && phase == 0) power_armed = 1;   /* a full lo/hi pair has been read */
+    now[BTN_POWER] = power_armed ? (hi >> 14) & 1u : 0;
     now[BTN_DOWN]  = (hi >> 15) & 1u;
     now[BTN_UP]    = (hi >> 16) & 1u;
     now[BTN_LIGHT] = ((lo & ~hi) >> 15) & 1u;
