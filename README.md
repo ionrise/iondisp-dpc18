@@ -1,13 +1,28 @@
 # iondisp-dpc18: open firmware for the Bafang DPC18 (DP C18.C1, CAN version)
 
-Sister project of [iondisp](../iondisp) (KT-LCD8H). Same goal: a display that speaks the ionrise protocol to the
-EBiCS controller firmware, with bootloader + app, menus and ride screens.
+Sister project of [iondisp-LCD8H](https://github.com/ionrise/iondisp-LCD8H) (KT-LCD8H). Same goal: a display that speaks the
+IONRISE protocol to the EBiCS controller firmware, with bootloader + app, menus and ride screens. Here everything runs over CAN.
 
-> **Status (2026-12-15): bootloader + application.** The CAN bootloader (sector 0) runs on the first DPC18 and starts a
-> test application. The iondisp application is ported to the STM32F205 and laid out for the portrait 320x480 screen
-> and runs on the first DPC18 at 120 MHz (main screen, E30 with no controller). Updates go over CAN with the BESST cable
-> (`tools/can_flash.py`: 96 KB in ~18 s, checked on the first DPC18). IONRISE runs over CAN ([docs/IONRISE_CAN.md](docs/IONRISE_CAN.md)); the
-> EBiCS side and Bafang CAN controllers are still to do. Hardware notes: [docs/HW_NOTES.md](docs/HW_NOTES.md).
+> **Status (2026-12-15): runs on both DPC18 board types.**
+> - **STM32F205 board:** own CAN bootloader in sector 0, iondisp at 120 MHz on the portrait 320x480 screen. Updates over
+>   CAN with the BESST cable (`tools/can_flash.py`: 96 KB in ~18 s).
+> - **NXP i.MX RT106x board:** runs behind Bafang's own updater and is installed with BESST like a Bafang display file
+>   (`make rt`). Screen, all five keys, CAN, battery voltage and the BESST hand-over checked on the display.
+>
+> Not yet tried with a controller on the bus: IONRISE over CAN with EBiCS (the EBiCS side needs a CAN transceiver) and
+> the Bafang CAN protocol with a stock Bafang controller. Hardware notes: [docs/HW_NOTES.md](docs/HW_NOTES.md).
+
+## Controller protocols (CAN, 250 kbit/s)
+
+Set in the menu (Advanced: PROTOCOL).
+
+| Setting | Protocol | Status |
+|---|---|---|
+| **IONRISE** | IONRISE over CAN ([docs/IONRISE_CAN.md](docs/IONRISE_CAN.md)), for EBiCS | display side done; EBiCS side to do |
+| **BAFANG** | Bafang CAN, stock M-series controllers ([docs/BAFANG_CAN.md](docs/BAFANG_CAN.md), `src/bafangctl.c`): speed, current, voltage, temperatures, cadence, battery %, error codes; sends levels, assist, walk, light, auto-off | not tried with a Bafang controller |
+| **AUTO** (default) | IONRISE, switches to Bafang as soon as a Bafang controller is heard | |
+
+The display also answers BESST: version registers 6000-6004, and the request that hands over to the updater.
 
 ## Hardware
 
@@ -25,10 +40,10 @@ EBiCS controller firmware, with bootloader + app, menus and ride screens.
 | TFT D0-D15 | PB0-PB15 | confirmed: 16-bit RGB565 colours correct |
 | TFT WR / RS | PC6 (latch on rising edge) / PC8 (low = command); PA0 not needed | confirmed: numbers and RGB bands drawn |
 | TFT setup | MADCTL 0x48, inversion off (0x20), RGB565 on PB0-15, 320x480 portrait, origin top-left | confirmed |
-| TFT RD | not found (no read-back ever seen) | open |
+| TFT RD | not found (no read-back ever seen); not needed | open |
 | Backlight | PA7 (TIM3_CH2 AF2 for PWM) | confirmed |
 | Buttons (+, -, i, light, power) | PC0-PC4 (external pull-ups) | likely |
-| CAN RX / TX | PA11 / PA12 | likely |
+| CAN RX / TX | PA11 / PA12 | confirmed (BESST reads the display, CAN updates work) |
 | Battery sense | PA4 (ratio 26.7) or PA5 (ratio 16.2) at 35.5 V | to confirm |
 | PC5 | analog 0.37 V, external pull-down: transistor drive? | unknown |
 | PA6, PC10 | external pull-ups | unknown |
@@ -66,19 +81,20 @@ Makefile     arm-none-eabi-gcc, like iondisp
 
 
 ## Open questions
-- **Controller link (decided 2026-12-14): CAN only**, two protocols on the same bus driver (bxCAN1, PA11/PA12):
-  1. **Bafang CAN**, to stock Bafang CAN controllers (M-series / BBS CAN). Still to do: bitrate, IDs and frames.
-  2. **ionrise over CAN**, to EBiCS. The ionrise protocol is defined for UART framing (0xA5 sync), so it needs a CAN
-     transport (frame IDs, segmentation of longer messages) spelled out in protocol/IONRISE_PROTOCOL.md upstream in iondisp.
-     The EBiCS side needs a CAN transceiver on the Lishui controller (the F103 has bxCAN on PA11/PA12).
-  Open: pick the protocol automatically (listen for Bafang traffic vs. ionrise HELLO) or set it in a menu.
-- **TFT:** memory writes don't show. Suspects: a data bit off PB0-7 order, an RGB-interface strap, or a controller init we haven't tried.
-  A stock DPC18 flash dump would settle it.
+- EBiCS side of IONRISE over CAN (a CAN transceiver on the Lishui controller; the F103 has bxCAN on PA11/PA12).
+- Bafang CAN: check the frame layout against a real controller (taken from the open DPC245 firmware and
+  bafang_canable_pro).
 
-The probe scripts in tools/probe still point at `C:/Users/honza/Documents/dpc18_backup/probe/*.bin`.
+The probe scripts in tools/probe still point at a local backup folder (`dpc18_backup/probe/*.bin`).
 
 ## Second DPC18 board (NXP i.MX RT106x)
 Some DPC18s run on an NXP i.MX RT chip behind Bafang's own updater (Bafang file DPC18CP13011.0, HW 1.4).
-`make rt` builds `build/rt/DPC18_iondisp_rt.bin`, which BESST loads like a Bafang display file. It runs on the
-second display: screen, keys, CAN and the BESST hand-over work. See [docs/RT_PORT.md](docs/RT_PORT.md) for the pin map and the safety net: any fault, hang or
-key combination hands the display back to Bafang's updater, so Bafang's file can always be loaded again.
+`make rt` builds `build/rt/DPC18_iondisp_rt.bin`, which BESST loads like a Bafang display file
+(BESST: firmware update, HMI). See [docs/RT_PORT.md](docs/RT_PORT.md) for the pin map, the key matrix and what was
+found on the hardware.
+
+- **Back to Bafang's updater** (to load a file again): BESST's update request, any crash, a hang over 4 s,
+  3 bad starts in a row, or two keys held for 2 s at power-on. Bafang's own file can always be loaded again.
+- **Keys:** POWER, + / -, light, i. On BESST's supply the POWER line stays low, so POWER only counts after it has been
+  released once.
+- **Kept in RAM only:** the error log and the controller profile (the board has a 512-byte EEPROM).
