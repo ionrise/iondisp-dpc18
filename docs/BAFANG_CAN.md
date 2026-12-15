@@ -170,3 +170,19 @@ BESST (PC) only checks the header and hands the file to the BESST box in 60-byte
 - **BESST Pro 2.1.2** queries 6000/6001/6002/6003/6301/630B/630D/63A0 and gets `032B60xx # 05 04 00 02` (error) to every one while the updater runs.
   - So it can't identify the display and shows "Firmware not found". It can't take a serial typed in by hand.
 - **Recovery without opening the case:** BESST Pro has a firmware application function (AddFirmWareApply/SendEmailByFirmwareApply). Request the genuine DPC18 file from Bafang with model, HW/SW and serial.
+
+## Display <-> controller (stock Bafang M-series), as used by src/bafangctl.c
+Not captured here: taken from the open DPC245 firmware (github.com/glodnickim/evistdrive-hmi-dpc245v3, `src/bafang_can.c`,
+`src/dpc245_v3_profile.c`) and cross-checked with bafang_canable_pro (github.com/mdi-9/bafang_canable_pro). Little-endian.
+Untested with a Bafang controller.
+
+| ID | dir | content |
+|----|-----|---------|
+| 02F83200 | ctrl -> all | b0 battery %, b1-2 distance counter 10 m, b3 cadence rpm, b4-5 torque raw, b6-7 range 0.01 km |
+| 02F83201 | ctrl -> all | b0-1 speed 0.01 km/h, b2-3 current 0.01 A (signed), b4-5 voltage 0.01 V, b6 ctrl temp +40, b7 motor temp +40 (0/FF none) |
+| 02F83203 | ctrl -> all | b0-1 speed limit 0.01 km/h, b2-3 wheel code (inch<<4 \| tenths), b4-5 circumference mm |
+| op 7, sub 0 | node 1/2/4 -> | error, b0 = code (decimal on Bafang displays) |
+| 03106300 | disp -> ctrl, 100 ms | levels (3/5/9), assist code, light bit 0, 1 (trip active) |
+| 03106303 | disp -> ctrl, 1 s | auto-off minutes, FF = never |
+
+Assist codes: 3 levels 00 0C 02 03; 5 levels 00 0B 0D 15 17 03; 9 levels 00 01 0B 0C 0D 02 15 16 17 03; walk 06.

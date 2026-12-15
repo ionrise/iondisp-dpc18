@@ -3,6 +3,8 @@
 #include <stdint.h>
 #include "stm32f2.h"
 
+#define CHIP_NAME "STM32F205"
+
 extern volatile uint32_t g_ms;
 extern uint32_t g_hclk;                 /* core clock in Hz */
 extern uint32_t g_pclk1;                /* APB1 (CAN) clock in Hz */

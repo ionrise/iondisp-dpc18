@@ -4,4 +4,7 @@
 void vbat_init(void);
 uint32_t vbat_mv(void);        /* filtered battery voltage in mV */
 uint8_t  vbat_percent(uint32_t mv, uint8_t cells);
+#ifdef PLAT_RT
+uint16_t vbat_raw(unsigned ch);   /* one ADC1 channel, 12 bit */
+#endif
 #endif

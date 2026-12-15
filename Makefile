@@ -71,6 +71,28 @@ clean:
 	rm -rf build
 .PHONY: all hello swd can clean
 
+# ---- second DPC18 board (NXP i.MX RT106x, behind Bafang's own updater): make rt ----
+#   build/rt/DPC18_iondisp_rt.bin   load with BESST like a Bafang display file (tools/mkbafang.py)
+RT_CFLAGS  = -DPLAT_RT=1 -mcpu=cortex-m7 -mthumb -mfloat-abi=soft -Os -g -Wall -Wextra -std=gnu11 \
+             -ffunction-sections -fdata-sections -I- -Irt -Isrc -Iprotocol -DFW_VER=\"$(FW_VER)\" $(EXTRA_CFLAGS)
+RT_LDFLAGS = -mcpu=cortex-m7 -mthumb -mfloat-abi=soft -T rt/rt.ld -nostartfiles \
+             -Wl,--gc-sections -specs=nano.specs -specs=nosys.specs
+RT_SHARED  = main ui menu ride lang font ring errlog ionlink ion_desc candisp ionlink_port bafangctl
+RT_SRC     = $(RT_SHARED:%=src/%.c) $(wildcard rt/*.c) protocol/ionproto.c
+RT_OBJ     = $(RT_SRC:%.c=build/rt/%.o)
+
+build/rt/%.o: %.c rt/*.h src/*.h protocol/ionproto.h
+	mkdir -p $(dir $@)
+	$(CC) $(RT_CFLAGS) -c $< -o $@
+build/rt/dpc18rt.elf: $(RT_OBJ) rt/rt.ld
+	$(CC) $(RT_LDFLAGS) $(RT_OBJ) -o $@
+	$(SIZE) $@
+build/rt/DPC18_iondisp_rt.bin: build/rt/dpc18rt.elf tools/mkbafang.py
+	$(OBJCOPY) -O binary $< build/rt/dpc18rt.raw
+	python tools/mkbafang.py build/rt/dpc18rt.raw $@
+rt: build/rt/DPC18_iondisp_rt.bin
+.PHONY: rt
+
 # ---- screens rendered on the PC (real ui.c / menu.c / fonts) -> build/ui_*.png ----
 # needs a host C compiler: zig (winget install zig.zig) or gcc
 HOSTCC  ?= zig cc

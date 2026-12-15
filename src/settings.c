@@ -39,7 +39,7 @@ static const settings_t defaults = {
     .p1 = 46, .p2 = 1, .p3 = 1, .p4 = 0, .p5 = 12,
     .c1 = 2, .c2 = 0, .c4 = 0, .c5 = 10, .c12 = 4, .c13 = 0, .c14 = 1,
     .cells = 13, .assist = 1, .brightness = 100, .units = 0,
-    .proto = PROTO_ION, .pas_levels = 5, .level_pct = {40, 55, 70, 85, 95}, .auto_off_min = 0,   /* 0 = stays on (development) */
+    .proto = PROTO_AUTO, .pas_levels = 5, .level_pct = {40, 55, 70, 85, 95}, .auto_off_min = 0,   /* 0 = stays on (development) */
     .walk_kmh_x10 = 60, .night_pct = 40, .lang = 0, .batt_ah_x10 = 140,
     .ts_gain = 27,       /* ~27 mNm per 12-bit count: a typical 0.75..3.3 V sensor over ~90 Nm, calibrate */
     .vbat_cal = 53500,   /* PA5 divider ~16.2:1 (2.19 V at 35.5 V) x 3.3 V; calibrate in the menu */
@@ -152,7 +152,7 @@ void settings_load(void) {
     }
     if (g_set.walk_kmh_x10 < 5 || g_set.walk_kmh_x10 > 60) g_set.walk_kmh_x10 = 60;
     if (g_set.batt_ah_x10 < 10) g_set.batt_ah_x10 = 140;
-    g_set.proto = PROTO_ION;        /* DPC18: IONRISE over CAN only (Bafang CAN to come) */
+    if (g_set.proto == PROTO_KT) g_set.proto = PROTO_AUTO;   /* DPC18: CAN only (IONRISE or Bafang), no KT */
     uint32_t j;
     if (journal_last(&j) >= 0 && j > g_set.odo_m) g_set.odo_m = j;
 }

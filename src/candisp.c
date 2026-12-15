@@ -51,6 +51,15 @@ int candisp_frame(const can_frame_t *f) {
         g_boot_req = 1;
         return 1;
     }
+#ifdef PLAT_RT
+    /* BESST's update request, as Bafang's own app on this board takes it: read 0x4000 with the file's
+     * header bytes 03 50 03 (00). Hand over to Bafang's updater, which then takes the file. */
+    if (op == OP_READ && cmd == 0x4000 && f->len >= 3 && f->data[0] == 0x03 && f->data[1] == 0x50 &&
+        f->data[2] == 0x03 && (f->len < 4 || f->data[3] == 0)) {
+        g_boot_req = 1;
+        return 1;
+    }
+#endif
     if (op == OP_READ) {
         const char *s = info_str(cmd);
         if (!s) return 0;

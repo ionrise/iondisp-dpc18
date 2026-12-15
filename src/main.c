@@ -16,7 +16,8 @@
  *                       in the menu: UP/DOWN move, POWER selects, UP+DOWN hold = Basic/Advanced,
  *                       POWER hold = save and exit
  *
- * Controller protocol: IONRISE over CAN (src/ionlink_port.c). Bafang CAN controllers: not yet.
+ * Controller protocol: IONRISE over CAN (src/ionlink_port.c), or Bafang CAN (src/bafangctl.c): PROTOCOL in the
+ * menu; AUTO runs IONRISE and switches to Bafang once a Bafang controller is heard.
  *
  * Error codes (shown as Exx, text on the info line):
  *   21 overcurrent   22 throttle    23 motor phase  24 hall sensor   25 brake
@@ -33,6 +34,7 @@
 #include "ionlink_port.h"
 #include "bootshare.h"
 #include "ionproto.h"
+#include "bafangctl.h"
 #include "settings.h"
 #include "vbat.h"
 #include "ui.h"
@@ -59,10 +61,12 @@ static int32_t pwr_acc, rid_acc; static uint8_t pwr_n, rid_n;
 static uint8_t info_mode, info_wait_release;
 static int32_t power_seen = 500, regen_seen = 300;      /* fallback arc scales: highest seen */
 
+#ifndef PLAT_RT
 /* read by the bootloader: starts this image only if the CRC-32 at _app_end matches */
 extern uint32_t _app_end;
 __attribute__((section(".app_header"), used))
 const app_header_t app_header = { APP_MAGIC, (uint32_t)&_app_end, FW_VER };
+#endif
 
 static void power_off(void) {
     ui_bye(&d);
@@ -86,6 +90,23 @@ static const struct { uint16_t bit; uint8_t code; const char *text; } err_map[] 
 };
 
 static void set_error(uint8_t code, const char *text) { d.err_code = code; d.err_text = text; }
+
+/* which controller protocol runs now */
+static int use_bafang(void) { return g_set.proto == PROTO_BAFANG || (g_set.proto != PROTO_ION && bafang_seen()); }
+static int link_ok(void) { return use_bafang() ? bafang_comm_ok() : ionlink_comm_ok(); }
+
+/* Bafang error codes (decimal on Bafang displays; err_code holds them as BCD so E30 shows as 30) */
+static const char *bafang_err_text(uint8_t bcd) {
+    switch (bcd) {
+    case 0x04: return "THROTTLE";       case 0x05: return "THROTTLE FAULT"; case 0x07: return "OVERVOLTAGE";
+    case 0x08: return "HALL SENSOR";    case 0x09: return "MOTOR PHASE";    case 0x10: return "MOTOR HOT";
+    case 0x11: return "MOTOR TEMP SENS"; case 0x12: return "CURRENT SENSOR"; case 0x13: return "BATT TEMP SENS";
+    case 0x14: return "CTRL HOT";       case 0x15: return "CTRL TEMP SENS"; case 0x21: return "SPEED SENSOR";
+    case 0x25: return "TORQUE SIGNAL";  case 0x26: return "TORQUE SPEED";   case 0x27: return "OVERCURRENT";
+    case 0x30: return "NO COMMS";
+    }
+    return "CTRL ERROR";
+}
 
 /* full scale of the power arcs: the controller's battery / regen current limits, else the highest seen */
 static const ion_desc_t *role_item(uint8_t role) {
@@ -141,8 +162,9 @@ static void update_ride(uint32_t dt_ms) {
     d.rider_w = -1; d.torque_dnm = -1; d.throttle = 255; d.has_assist_used = 0; d.duty = 255;
 
     {
-    const ion_telem_t *t = ionlink_telem();
-    int ok = ionlink_comm_ok();
+    int baf = use_bafang();
+    const ion_telem_t *t = baf ? bafang_telem() : ionlink_telem();
+    int ok = link_ok();
     d.speed_x10 = (ok && t->speed_x100 != 0xFFFF) ? (uint16_t)(t->speed_x100 / 10u) : 0;
     int32_t p = ok ? (int32_t)t->volt_x100 * t->batt_dA / 1000 : 0;
     d.power_w = (int16_t)(p > 32767 ? 32767 : p < -32767 ? -32767 : p);
@@ -158,8 +180,9 @@ static void update_ride(uint32_t dt_ms) {
     if (ok) rider_power(t->torque, t->cadence, dt_ms);
     if (ok && t->volt_x100) d.vbat_mv = (uint32_t)t->volt_x100 * 10u;
     if (ok) comm_was_ok = 1;
-    if (!ok && (ionlink_ever_linked() || now - boot_ms > LINK_WAIT_MS)) set_error(0x30, "NO COMMS");
-    else if (ionlink_settings_rejected()) set_error(0x34, "SETTINGS REJ");
+    if (!ok && ((baf ? bafang_seen() : ionlink_ever_linked()) || now - boot_ms > LINK_WAIT_MS)) set_error(0x30, "NO COMMS");
+    else if (baf && t->error_code) set_error(t->error_code, bafang_err_text(t->error_code));
+    else if (!baf && ionlink_settings_rejected()) set_error(0x34, "SETTINGS REJ");
     else if (ok && t->errors) {
         for (unsigned i = 0; i < sizeof err_map / sizeof err_map[0]; i++)
             if (t->errors & err_map[i].bit) { set_error(err_map[i].code, err_map[i].text); break; }
@@ -219,10 +242,17 @@ static void show_info(void) {
     for (int i = 0; i < 7; i++) names[i] = tr(ids[i]);
     const char *dt = __DATE__;                                  /* "Nov 26 2026" */
     snprintf(v[0], sizeof v[0], "%s  %.6s", FW_VER, dt);
-    snprintf(v[1], sizeof v[1], "STM32F205  %lu MHz", (unsigned long)(g_hclk / 1000000u));
+    snprintf(v[1], sizeof v[1], CHIP_NAME "  %lu MHz", (unsigned long)(g_hclk / 1000000u));
+#ifdef PLAT_RT          /* raw key lines and the three ADC channels Bafang samples, to map them */
+    extern uint8_t g_can_state;
+    snprintf(v[2], sizeof v[2], "CAN%s %lu/%lu  K%d%d%d%d", g_can_state == 1 ? "" : " OFF", (unsigned long)g_can_rx, (unsigned long)g_can_tx,
+             board_key_raw(0), board_key_raw(1), board_key_raw(2), board_key_raw(3));
+#else
     snprintf(v[2], sizeof v[2], "DPC18  CAN %lu/%lu", (unsigned long)g_can_rx, (unsigned long)g_can_tx);
+#endif
     uint32_t ok = 0, bad = 0;
-    if (!ionlink_ever_linked()) strcpy(v[3], "IONRISE CAN");
+    if (use_bafang()) strcpy(v[3], bafang_seen() ? "BAFANG CAN" : "BAFANG CAN, SILENT");
+    else if (!ionlink_ever_linked()) strcpy(v[3], "IONRISE CAN");
     else snprintf(v[3], sizeof v[3], "%s %u.%u · IONRISE", ionlink_family() == ION_FW_EBICS_LISHUI ? "Lishui" :
                   ionlink_family() == ION_FW_EBICS_KUNTENG ? "KT" : "?", ionlink_fw_version() >> 8, ionlink_fw_version() & 0xFF);
     ionlink_stats(&ok, &bad);
@@ -233,6 +263,9 @@ static void show_info(void) {
     } else strcpy(v[4], "-");
     uint32_t s = millis() / 1000u;
     snprintf(v[5], sizeof v[5], "%lu:%02lu:%02lu", (unsigned long)(s / 3600), (unsigned long)(s / 60 % 60), (unsigned long)(s % 60));
+#ifdef PLAT_RT
+    snprintf(v[5] + strlen(v[5]), sizeof v[5] - strlen(v[5]), "  A %u %u %u", vbat_raw(3), vbat_raw(4), vbat_raw(5));
+#endif
     /* errors: codes in the log with how often each appears (newest first) */
     uint8_t codes[4] = {0}, cnt[4] = {0}, nc = 0;
     for (uint8_t i = 0; i < errlog_count(); i++) {
@@ -280,6 +313,14 @@ static void handle_buttons_main(int *in_menu, uint32_t dt) {
     uint8_t ep = buttons_event(BTN_POWER), eu = buttons_event(BTN_UP), ed = buttons_event(BTN_DOWN);
     if (ep || eu || ed) last_activity = millis();
     if (ep == EV_LONG) power_off();
+#ifdef PLAT_RT
+    {
+        uint8_t el = buttons_event(BTN_LIGHT), ei = buttons_event(BTN_INFO);
+        if (el || ei) last_activity = millis();
+        if (el == EV_CLICK) d.light = !d.light;
+        if (ei == EV_CLICK) ui_next_screen();
+    }
+#endif
     if (ep == EV_CLICK) ui_next_screen();
     if (eu == EV_CLICK && d.assist < g_set.pas_levels) d.assist++;
     if (eu == EV_LONG) d.light = !d.light;
@@ -315,18 +356,36 @@ static void update_ion_control(void) {
 static void can_service(void) {
     can_frame_t f;
     while (can_recv(&f)) {
+        if (bafang_frame(&f)) continue;
         if (il_can_frame(&f)) continue;
         candisp_frame(&f);
     }
     candisp_poll(millis());
 }
 
-static void link_poll(void) { can_service(); ionlink_poll(millis()); }
+static void link_poll(void) {
+    wdt_kick(); can_service();
+    if (use_bafang()) bafang_poll(millis(), d.assist, g_set.pas_levels, d.light, d.walk, g_set.auto_off_min);
+    else ionlink_poll(millis());
+}
 
 int main(void) {
+#ifdef PLAT_RT
+    safety_boot();                  /* first: watchdog, start counter, EEPROM (rt/system_rt.c) */
+    stage(1);
+    board_init();
+    stage(2);
+    systick_init();
+    /* two keys held for 2 s at power-on: back to Bafang's updater (for BESST) */
+    for (uint32_t t0 = millis(); board_key_raw(0) + board_key_raw(1) + board_key_raw(2) >= 2;) {
+        wdt_kick();
+        if (millis() - t0 > 2000u) enter_updater();
+    }
+#else
     clock_init_120mhz();
     board_init();
     systick_init();
+#endif
     settings_load();
     if (g_set.pas_levels < 3 || g_set.pas_levels > 9) settings_default_levels();
     d.assist = g_set.assist <= g_set.pas_levels ? g_set.assist : 1;
@@ -338,11 +397,97 @@ int main(void) {
     d.rider_w = -1; d.torque_dnm = -1; d.throttle = 255;
     d.power_full_w = 500; d.regen_full_w = 300; d.duty = 255;
 
+#ifdef PLAT_RT
+#define STAGE(n) stage(n)
+    stage(3);
     lcd_init();
+    g_lcd_ready = 1;
+    safety_report();                /* a hang in the previous start: shown, then back to the updater */
+    stage(4);
+#else
+#define STAGE(n) ((void)0)
+    lcd_init();
+#endif
     ui_boot_logo();
+    STAGE(5);
     vbat_init();
+    STAGE(6);
     can_init(g_pclk1, 1);
+#ifdef PLAT_RT
+    {
+        extern uint8_t g_can_state;
+        extern uint32_t g_can_ipg, g_can_ctrl1;
+        if (g_can_state != 1) {     /* CAN didn't start: show why (and the key lines), 25 s */
+            extern volatile uint8_t g_can_why, g_can_step;
+            extern volatile uint32_t g_can_rx, g_can_tx;
+            static const char *const why[] = {"ON", "NO LPMACK", "LPMACK STUCK", "NO FRZACK", "BUS FAULT", "NO TIMING"};
+            char b[44];
+            (void)g_can_ctrl1;
+            lcd_clear(C_BLACK);
+            snprintf(b, sizeof b, "CAN %s", g_can_state == 1 ? "ON" : g_can_why < 6 ? why[g_can_why] : "?");
+            lcd_text(4, 6, b, 2, g_can_state == 1 ? C_GREEN : C_RED, C_BLACK);
+            snprintf(b, sizeof b, "STEP %u CTL1 %08lX", g_can_step, (unsigned long)REG32(0x401D4004u));
+            lcd_text(4, 30, b, 2, C_WHITE, C_BLACK);
+            snprintf(b, sizeof b, "PAD %05lX %05lX %05lX", (unsigned long)REG32(0x401F83B4u),
+                     (unsigned long)REG32(0x401F83B8u), (unsigned long)REG32(0x401F83BCu));
+            lcd_text(4, 130, b, 2, C_GREY, C_BLACK);
+            snprintf(b, sizeof b, "MUX %lu %lu %lu GDIR %08lX", (unsigned long)REG32(0x401F81C4u), (unsigned long)REG32(0x401F81C8u),
+                     (unsigned long)REG32(0x401F81CCu), (unsigned long)GPIO3->GDIR);
+            lcd_text(4, 152, b, 2, C_GREY, C_BLACK);
+            lcd_text(4, 176, "PRESS POWER + - LIGHT I", 2, C_GREY, C_BLACK);
+            lcd_text(4, 198, "IN THIS ORDER, SLOWLY", 2, C_GREY, C_BLACK);
+            uint16_t lo[3] = {4095, 4095, 4095}, hi[3] = {0, 0, 0};
+            uint16_t pat_n[64] = {0};
+            uint8_t pat_order[64], n_pat = 0, cur = 0;
+            for (int i = 0; i < 2500; i++) {          /* 25 s */
+                wdt_kick(); delay_ms(10);
+                { can_frame_t f; while (can_recv(&f)) {} }
+                {   /* raw key lines 14..16 with GPIO3_17 low and high, 10 ms per phase (as Bafang) */
+                    static uint32_t lo, hi; static uint8_t ph;
+                    if (!ph) { lo = (GPIO3->PSR >> 14) & 7u; GPIO3->DR_SET = 1u << 17; }
+                    else     { hi = (GPIO3->PSR >> 14) & 7u; GPIO3->DR_CLR = 1u << 17; }
+                    ph ^= 1u;
+                    cur = (uint8_t)(lo | (hi << 3));
+                    if (!pat_n[cur]) pat_order[n_pat++] = cur;
+                    if (pat_n[cur] < 9999) pat_n[cur]++;
+                }
+                uint16_t v[3];
+                for (int c = 0; c < 3; c++) {
+                    v[c] = vbat_raw(3u + (unsigned)c);
+                    if (v[c] < lo[c]) lo[c] = v[c];
+                    if (v[c] > hi[c]) hi[c] = v[c];
+                }
+                if (i % 10 == 0) {
+                    snprintf(b, sizeof b, "RX %lu TX %lu      ", (unsigned long)g_can_rx, (unsigned long)g_can_tx);
+                    lcd_text(4, 54, b, 2, C_WHITE, C_BLACK);
+                    snprintf(b, sizeof b, "ESR1 %08lX", (unsigned long)REG32(0x401D4020u));
+                    lcd_text(4, 78, b, 2, C_WHITE, C_BLACK);
+                    snprintf(b, sizeof b, "MCR  %08lX", (unsigned long)REG32(0x401D4000u));
+                    lcd_text(4, 102, b, 2, C_WHITE, C_BLACK);
+                    for (int c = 0; c < 3; c++) {
+                        snprintf(b, sizeof b, "A%d %4u  %4u-%4u", 3 + c, v[c], lo[c], hi[c]);
+                        lcd_text(4, 228 + 24 * c, b, 2, C_WHITE, C_BLACK);
+                    }
+                    /* bits shown as line 14,15,16; 1 = high */
+                    #define B3(x) ((x) & 1u) ? '1' : '0', ((x) & 2u) ? '1' : '0', ((x) & 4u) ? '1' : '0'
+                    snprintf(b, sizeof b, "NOW 17L %c%c%c 17H %c%c%c", B3(cur), B3(cur >> 3));
+                    lcd_text(4, 300, b, 2, C_GREEN, C_BLACK);
+                    for (int k = 0; k < n_pat && k < 7; k++) {
+                        uint8_t q = pat_order[k];
+                        snprintf(b, sizeof b, "%c%c%c %c%c%c  x%-5u", B3(q), B3(q >> 3), pat_n[q]);
+                        lcd_text(4, 322 + 18 * k, b, 2, C_WHITE, C_BLACK);
+                    }
+                    snprintf(b, sizeof b, "%2d S ", 25 - i / 100);
+                    lcd_text(4, 458, b, 2, C_GREY, C_BLACK);
+                }
+            }
+            ui_boot_logo();
+        }
+    }
+#endif
+    STAGE(7);
     ionlink_init();
+    STAGE(8);
     for (int b = 0; b <= g_set.brightness; b += 2) {             /* fade in, link already starting */
         board_backlight((uint8_t)b);
         for (uint32_t t = millis(); millis() - t < 12;) link_poll();
@@ -350,15 +495,18 @@ int main(void) {
     for (uint32_t t = millis(); millis() - t < 900;) link_poll();
 
     /* wait for power button release so the first press isn't an event */
+    STAGE(9);
     for (int i = 0; i < 5; i++) { buttons_scan(); delay_ms(10); }
     for (uint32_t t0 = millis(); buttons_held(BTN_POWER) && millis() - t0 < 10000;) {
         buttons_scan();
         for (uint32_t t = millis(); millis() - t < 10;) link_poll();
     }
     for (int b = 0; b < BTN_COUNT; b++) (void)buttons_event(b);
+    STAGE(10);
     ui_full_redraw();
     board_backlight(g_set.brightness);
     wdt_init();
+    STAGE(11);
 
     int in_menu = 0;
     uint8_t night_applied = 0;
@@ -373,13 +521,20 @@ int main(void) {
             g_set.assist = d.assist;
             settings_save();
             board_backlight(0);
+#ifdef PLAT_RT
+            enter_updater();
+#else
             BOOT_REQ = BOOT_REQ_MAGIC;
             system_reset();
+#endif
         }
 
+#ifdef PLAT_RT
+        if (now - boot_ms > 20000u) safety_app_ok();    /* ran clean: reset the start counter */
+#endif
         if (now - t_btn >= 10) { t_btn = now; buttons_scan(); }
 
-        update_ion_control();
+        if (!use_bafang()) update_ion_control();
         link_poll();
 
         if (now - t_ride >= 100) { update_ride(now - t_ride); t_ride = now; }
@@ -388,7 +543,7 @@ int main(void) {
             uint32_t dt = now - t_ui;
             t_ui = now;
             uint32_t own = vbat_mv();                     /* keeps the filter running */
-            if (!ionlink_comm_ok()) d.vbat_mv = own;
+            if (!link_ok()) d.vbat_mv = own;
             if (in_menu) {
                 if (!menu_handle(dt)) { in_menu = 0; ui_full_redraw(); night_applied = 255; }
             } else {

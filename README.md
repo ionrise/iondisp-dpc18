@@ -76,3 +76,9 @@ Makefile     arm-none-eabi-gcc, like iondisp
   A stock DPC18 flash dump would settle it.
 
 The probe scripts in tools/probe still point at `C:/Users/honza/Documents/dpc18_backup/probe/*.bin`.
+
+## Second DPC18 board (NXP i.MX RT106x)
+Some DPC18s run on an NXP i.MX RT chip behind Bafang's own updater (Bafang file DPC18CP13011.0, HW 1.4).
+`make rt` builds `build/rt/DPC18_iondisp_rt.bin`, which BESST loads like a Bafang display file. It runs on the
+second display: screen, keys, CAN and the BESST hand-over work. See [docs/RT_PORT.md](docs/RT_PORT.md) for the pin map and the safety net: any fault, hang or
+key combination hands the display back to Bafang's updater, so Bafang's file can always be loaded again.
