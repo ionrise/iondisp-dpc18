@@ -53,6 +53,7 @@
 
 /* ---------------- identities ---------------- */
 #define ION_DISPLAY_IONDISP_LCD8H   0x01u   /* iondisp on Kunteng KT-LCD8H hardware */
+#define ION_DISPLAY_IONDISP_DPC18   0x02u   /* iondisp on Bafang DPC18 hardware (CAN) */
 
 #define ION_FW_EBICS_LISHUI  0x01u   /* EBiCS FOC, Lishui STM32F103C6 */
 #define ION_FW_EBICS_KUNTENG 0x02u   /* EBiCS KT firmware, Kunteng STM8S105 */

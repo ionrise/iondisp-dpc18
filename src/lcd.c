@@ -17,8 +17,9 @@ uint32_t g_lcd_id;
 static inline void bus_write(uint16_t v) {
     LCD_DATA_PORT->ODR = v;
     pin_clr(PIN_LCD_WR);
-    __asm volatile("nop\n nop");
+    __asm volatile("nop\n nop\n nop\n nop");     /* >= 15 ns low and a >= 66 ns cycle at 120 MHz */
     pin_set(PIN_LCD_WR);                         /* panel latches here */
+    __asm volatile("nop\n nop");
 }
 
 static void wr_cmd(uint8_t c) { pin_clr(PIN_LCD_DC); bus_write(c); pin_set(PIN_LCD_DC); }
@@ -44,6 +45,8 @@ static void set_window(int x0, int y0, int x1, int y1) {
     wr_cmd(0x2B); wr_data(y0 >> 8); wr_data(y0); wr_data(y1 >> 8); wr_data(y1);
     wr_cmd(0x2C);
 }
+
+void lcd_sleep(void) { wr_cmd(0x28); delay_ms(20); wr_cmd(0x10); delay_ms(120); }   /* display off, sleep in */
 
 void lcd_init(void) {
     RCC_AHB1ENR |= (1u << 1) | (1u << 2);        /* GPIOB, GPIOC */

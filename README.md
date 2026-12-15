@@ -3,8 +3,11 @@
 Sister project of [iondisp](../iondisp) (KT-LCD8H). Same goal: a display that speaks the ionrise protocol to the
 EBiCS controller firmware, with bootloader + app, menus and ride screens.
 
-> **Status (2026-12-14): hardware identification.** Chip unlocked and blank (the stock firmware was read-protected and
-> is gone). TFT bus pins found; the panel takes commands but doesn't show its memory yet. See [docs/HW_NOTES.md](docs/HW_NOTES.md).
+> **Status (2026-12-15): bootloader + application.** The CAN bootloader (sector 0) runs on the first DPC18 and starts a
+> test application. The iondisp application is ported to the STM32F205 and laid out for the portrait 320x480 screen
+> and runs on the first DPC18 at 120 MHz (main screen, E30 with no controller). Updates go over CAN with the BESST cable
+> (`tools/can_flash.py`: 96 KB in ~18 s, checked on the first DPC18). IONRISE runs over CAN ([docs/IONRISE_CAN.md](docs/IONRISE_CAN.md)); the
+> EBiCS side and Bafang CAN controllers are still to do. Hardware notes: [docs/HW_NOTES.md](docs/HW_NOTES.md).
 
 ## Hardware
 
@@ -30,7 +33,26 @@ EBiCS controller firmware, with bootloader + app, menus and ride screens.
 | PC5 | analog 0.37 V, external pull-down: transistor drive? | unknown |
 | PA6, PC10 | external pull-ups | unknown |
 
-## Planned layout (mirrors iondisp)
+## Build and install
+
+```
+make               build/dpc18.bin (application + CRC), build/dpc18_full.bin (bootloader + application)
+make swd           first install over SWD (ST-Link): bootloader in sector 0, application in sectors 4-5
+make can           update the application over CAN with the BESST cable (close BESST first)
+make hello         build/hello.bin: smallest application, for testing the bootloader
+make uisim         render every screen on the PC into build/ui_*.png (needs zig cc)
+```
+
+- **Flash map:** sector 0 bootloader (16 KB); sectors 1-2 settings, controller profile, error log and odometer (two
+  copies, see src/settings.c); sector 3 spare; sectors 4-5 application (192 KB).
+- **CAN update** (`python tools/can_flash.py build/dpc18.bin`): the running application is asked to reboot into the
+  bootloader (B000 "IONBOOT!"); a broken application can be replaced by switching the display off and on while the
+  tool waits, or by holding L1 + L3 while switching on. The bootloader checks every 256-byte block (CRC-16) and the
+  whole image (CRC-32) before it starts it.
+- **Keys:** L1 = UP, L2 = the middle key (iondisp's POWER role: click = next screen, hold = off), L3 = DOWN. R1 switches
+  the power in hardware only.
+
+## Layout (mirrors iondisp)
 
 ```
 boot/        bootloader (sector 0, 16 KB): UART/CAN update, jumps to the app
@@ -42,7 +64,6 @@ docs/        hardware notes
 Makefile     arm-none-eabi-gcc, like iondisp
 ```
 
-Flash map (planned): sector 0 bootloader, sectors 1-2 settings + error log (A/B), sector 3 spare, sectors 4-5 app (192 KB).
 
 ## Open questions
 - **Controller link (decided 2026-12-14): CAN only**, two protocols on the same bus driver (bxCAN1, PA11/PA12):

@@ -16,6 +16,7 @@
 extern uint32_t g_lcd_id;   /* 0 on the DPC18: no RD line, so the controller ID cannot be read */
 
 void lcd_init(void);
+void lcd_sleep(void);       /* display off + sleep in (lcd_init wakes it) */
 void lcd_fill_rect(int x, int y, int w, int h, uint16_t color);
 void lcd_clear(uint16_t color);
 void lcd_stream_begin(int x, int y, int w, int h);
